@@ -1,6 +1,14 @@
 import axios from 'axios'
+import { getToken } from './hooks/useAuth'
 
 const api = axios.create({ baseURL: '/api' })
+
+// Inject JWT on every request
+api.interceptors.request.use(config => {
+  const token = getToken()
+  if (token) config.headers.Authorization = `Bearer ${token}`
+  return config
+})
 
 export interface LLMFeatures {
   gravity_score: number
@@ -45,6 +53,17 @@ export interface Stats {
   by_status: Record<string, number>
 }
 
+export interface SimilarComplaint {
+  id: number
+  similarity: number
+  submitter_name: string
+  priority: string
+  category: string | null
+  summary: string | null
+  created_at: string
+  final_score: number
+}
+
 export const fetchComplaints = (params?: Record<string, string>) =>
   api.get<Complaint[]>('/complaints/', { params }).then(r => r.data)
 
@@ -69,6 +88,9 @@ export const updateStatus = (id: number, status: string) =>
 export const rescoreComplaint = (id: number) =>
   api.post(`/complaints/${id}/rescore`).then(r => r.data)
 
+export const fetchSimilar = (id: number) =>
+  api.get<SimilarComplaint[]>(`/complaints/${id}/similar`).then(r => r.data)
+
 export const fetchStats = () =>
   api.get<Stats>('/dashboard/stats').then(r => r.data)
 
@@ -77,3 +99,9 @@ export const trainModel = () =>
 
 export const fetchTrainingStatus = () =>
   api.get('/training/status').then(r => r.data)
+
+export const fetchAuditLog = (complaintId?: number) =>
+  api.get('/audit/', { params: complaintId ? { complaint_id: complaintId } : {} }).then(r => r.data)
+
+export const runBiasAudit = () =>
+  api.post('/training/bias-audit').then(r => r.data)

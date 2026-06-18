@@ -1,20 +1,38 @@
 version: "3.9"
 
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: plaintegia
+      POSTGRES_USER: plaintegia
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-plaintegia_dev}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U plaintegia"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
   backend:
     build: ./backend
     ports:
       - "8000:8000"
     volumes:
       - ./backend:/app
-      - ./data:/data
       - ./ml/models:/ml/models
     environment:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
-      - DATABASE_URL=sqlite:////data/complaints.db
+      - DATABASE_URL=postgresql://plaintegia:${POSTGRES_PASSWORD:-plaintegia_dev}@postgres:5432/plaintegia
       - ML_MODEL_PATH=/ml/models/xgb_scorer.joblib
+      - SECRET_KEY=${SECRET_KEY:-changeme_in_production_use_openssl_rand}
       - ENVIRONMENT=development
-    depends_on: []
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   frontend:
@@ -26,3 +44,6 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+volumes:
+  postgres_data:

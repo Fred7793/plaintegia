@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, UserCheck, RefreshCw, Tag } from 'lucide-react'
-import { fetchComplaint, overridePriority, updateStatus, rescoreComplaint, Complaint } from '../api'
+import { ArrowLeft, UserCheck, RefreshCw, Tag, GitMerge } from 'lucide-react'
+import { fetchComplaint, overridePriority, updateStatus, rescoreComplaint, fetchSimilar, Complaint, SimilarComplaint } from '../api'
 import PriorityBadge from '../components/PriorityBadge'
 import ScoreGauge from '../components/ScoreGauge'
 
@@ -33,6 +33,7 @@ export default function ComplaintDetail() {
   const [overrideForm, setOverrideForm] = useState({ priority: '', note: '' })
   const [showOverride, setShowOverride] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [similar, setSimilar] = useState<SimilarComplaint[]>([])
 
   const load = async () => {
     if (!id) return
@@ -46,6 +47,9 @@ export default function ComplaintDetail() {
   }
 
   useEffect(() => { load() }, [id])
+  useEffect(() => {
+    if (id) fetchSimilar(Number(id)).then(setSimilar).catch(() => {})
+  }, [id])
 
   const handleOverride = async () => {
     if (!complaint || !overrideForm.note.trim()) return
@@ -229,6 +233,34 @@ export default function ComplaintDetail() {
           </div>
         )}
       </div>
+
+      {/* Similar complaints */}
+      {similar.length > 0 && (
+        <div className="bg-white rounded-xl border border-slate-200 p-5">
+          <h2 className="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2">
+            <GitMerge size={14} />
+            Plaintes similaires détectées ({similar.length})
+          </h2>
+          <div className="space-y-2">
+            {similar.map(s => (
+              <div
+                key={s.id}
+                onClick={() => navigate(`/complaints/${s.id}`)}
+                className="flex items-center justify-between p-3 border border-slate-100 rounded-lg hover:bg-slate-50 cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="text-xs font-mono bg-slate-100 text-slate-600 px-2 py-0.5 rounded">
+                    {Math.round(s.similarity * 100)}% similaire
+                  </span>
+                  <PriorityBadge priority={s.priority} />
+                  <span className="text-sm text-slate-700">#{s.id} — {s.submitter_name}</span>
+                </div>
+                <span className="text-xs text-slate-400">{s.category}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Full text */}
       <div className="bg-white rounded-xl border border-slate-200 p-5">

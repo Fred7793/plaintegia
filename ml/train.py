@@ -1,6 +1,7 @@
-"""Train XGBoost model on synthetic complaint features."""
+"""Train XGBoost model on synthetic + officer-feedback data."""
 import json
 import os
+import sys
 import numpy as np
 import joblib
 from sklearn.model_selection import train_test_split
@@ -23,8 +24,15 @@ FEATURES = [
     "is_minor",
 ]
 
+PRIORITY_TO_SCORE = {
+    "P1_CRITIQUE": 87.5,
+    "P2_URGENT": 65.0,
+    "P3_NORMAL": 42.0,
+    "P4_FAIBLE": 15.0,
+}
 
-def load_data():
+
+def load_synthetic():
     with open(DATA_PATH, encoding="utf-8") as f:
         data = json.load(f)
     X = np.array([[d[feat] for feat in FEATURES] for d in data])
@@ -32,24 +40,70 @@ def load_data():
     return X, y
 
 
+def load_feedback_from_db():
+    """Pull officer corrections from the live DB as additional training samples."""
+    db_url = os.environ.get(
+        "DATABASE_URL",
+        f"sqlite:///{os.path.join(PROJECT_ROOT, 'data', 'complaints.db')}",
+    )
+    try:
+        from sqlalchemy import create_engine, text
+        is_sqlite = db_url.startswith("sqlite")
+        engine = create_engine(db_url, connect_args={"check_same_thread": False} if is_sqlite else {})
+        with engine.connect() as conn:
+            rows = conn.execute(text(
+                "SELECT llm_features, corrected_priority FROM training_feedback WHERE llm_features IS NOT NULL"
+            )).fetchall()
+        X_fb, y_fb = [], []
+        for llm_json, corrected in rows:
+            feats = llm_json if isinstance(llm_json, dict) else json.loads(llm_json)
+            row = [
+                feats.get("gravity_score", 50),
+                feats.get("vulnerability_score", 50),
+                feats.get("urgency_score", 50),
+                feats.get("credibility_score", 50),
+                50.0,  # text_length unknown at this stage
+                1.0 if feats.get("category") == "violence_physique" else 0.0,
+                1.0 if feats.get("category") == "violence_conjugale" else 0.0,
+                0.0,
+            ]
+            X_fb.append(row)
+            y_fb.append(PRIORITY_TO_SCORE.get(corrected, 42.0))
+        if X_fb:
+            print(f"  Loaded {len(X_fb)} officer-feedback samples from DB")
+        return np.array(X_fb), np.array(y_fb)
+    except Exception as e:
+        print(f"  Could not load feedback from DB ({e}), skipping.")
+        return np.empty((0, len(FEATURES))), np.empty(0)
+
+
 def train():
-    print("Loading data...")
-    X, y = load_data()
-    print(f"Dataset: {len(X)} samples, {X.shape[1]} features")
+    print("Loading synthetic data...")
+    X, y = load_synthetic()
+    print(f"  Synthetic: {len(X)} samples")
+
+    print("Loading officer feedback...")
+    X_fb, y_fb = load_feedback_from_db()
+
+    if len(X_fb) > 0:
+        # Oversample feedback 3× to give it more weight than synthetic
+        X = np.vstack([X, np.tile(X_fb, (3, 1))])
+        y = np.concatenate([y, np.tile(y_fb, 3)])
+        print(f"  Combined dataset: {len(X)} samples (feedback oversampled 3×)")
 
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
 
     model = XGBRegressor(
-        n_estimators=200,
+        n_estimators=300,
         max_depth=5,
-        learning_rate=0.05,
+        learning_rate=0.04,
         subsample=0.8,
         colsample_bytree=0.8,
         random_state=42,
         n_jobs=-1,
     )
 
-    print("Training XGBoost model...")
+    print("\nTraining XGBoost model...")
     model.fit(X_train, y_train, eval_set=[(X_test, y_test)], verbose=False)
 
     y_pred = model.predict(X_test)
@@ -68,7 +122,7 @@ def train():
     os.makedirs(MODEL_DIR, exist_ok=True)
     joblib.dump(model, MODEL_PATH)
     print(f"\nModel saved -> {MODEL_PATH}")
-    return {"mae": mae, "r2": r2}
+    return {"mae": round(mae, 3), "r2": round(r2, 4), "n_samples": len(X)}
 
 
 if __name__ == "__main__":
