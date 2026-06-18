@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Send, CheckCircle } from 'lucide-react'
+import { Send, CheckCircle, Copy, Check } from 'lucide-react'
 import { submitComplaint } from '../api'
 
 export default function SubmitComplaint() {
@@ -16,6 +16,7 @@ export default function SubmitComplaint() {
   const [submitting, setSubmitting] = useState(false)
   const [submitted, setSubmitted] = useState<number | null>(null)
   const [error, setError] = useState('')
+  const [copied, setCopied] = useState(false)
 
   const set = (k: string, v: string) => setForm(f => ({ ...f, [k]: v }))
 
@@ -36,28 +37,65 @@ export default function SubmitComplaint() {
     setSubmitting(false)
   }
 
+  const handleCopy = (text: string) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    })
+  }
+
   if (submitted) {
+    const trackingRef = `PLT-${String(submitted).padStart(6, '0')}`
     return (
-      <div className="max-w-lg mx-auto mt-20 text-center space-y-4">
-        <CheckCircle className="mx-auto text-green-500" size={56} />
-        <h2 className="text-xl font-bold text-slate-800">Plainte enregistrée</h2>
-        <p className="text-slate-600 text-sm">
-          Votre plainte <strong>#{submitted}</strong> a été reçue et est en cours d'analyse par le système IA.
-          Vous serez informé dès qu'elle sera traitée.
-        </p>
-        <div className="flex gap-3 justify-center">
-          <button
-            onClick={() => navigate(`/complaints/${submitted}`)}
-            className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg"
-          >
-            Voir la plainte
-          </button>
-          <button
-            onClick={() => navigate('/')}
-            className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2 rounded-lg"
-          >
-            Tableau de bord
-          </button>
+      <div className="max-w-lg mx-auto mt-16 space-y-4">
+        <div className="bg-white rounded-xl border border-slate-200 p-8 text-center space-y-4">
+          <CheckCircle className="mx-auto text-green-500" size={52} />
+          <div>
+            <h2 className="text-xl font-bold text-slate-800">Plainte enregistrée</h2>
+            <p className="text-sm text-slate-500 mt-1">
+              L'analyse IA est en cours — quelques secondes suffisent.
+            </p>
+          </div>
+
+          {/* Tracking reference */}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
+            <p className="text-xs text-slate-500 mb-1">Numéro de référence</p>
+            <div className="flex items-center justify-center gap-2">
+              <span className="text-2xl font-mono font-bold text-slate-800 tracking-wider">
+                {trackingRef}
+              </span>
+              <button
+                onClick={() => handleCopy(trackingRef)}
+                className="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500 transition-colors"
+                title="Copier"
+              >
+                {copied ? <Check size={14} className="text-green-500" /> : <Copy size={14} />}
+              </button>
+            </div>
+            <p className="text-xs text-slate-400 mt-2">
+              Conservez ce numéro pour suivre le traitement de votre plainte.
+            </p>
+          </div>
+
+          {/* Estimated time */}
+          <div className="text-xs text-slate-500 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
+            Délai estimé de traitement : <strong className="text-blue-700">24–48h ouvrées</strong>
+          </div>
+
+          <div className="flex gap-3 justify-center pt-2">
+            <button
+              onClick={() => navigate(`/complaints/${submitted}`)}
+              className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg"
+            >
+              Voir l'analyse
+            </button>
+            <button
+              onClick={() => { setSubmitted(null); setForm({ text: '', submitter_name: '', submitter_email: '', channel: 'web', location: '', incident_date: '' }) }}
+              className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold px-4 py-2 rounded-lg"
+            >
+              Nouvelle plainte
+            </button>
+          </div>
         </div>
       </div>
     )

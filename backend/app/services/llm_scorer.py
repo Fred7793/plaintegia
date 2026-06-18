@@ -1,7 +1,17 @@
 import json
 import anthropic
+from tenacity import (
+    retry,
+    stop_after_attempt,
+    wait_exponential,
+    retry_if_exception_type,
+    before_sleep_log,
+)
+import logging
 from app.config import settings
 from app.models.complaint import LLMFeatures
+
+logger = logging.getLogger(__name__)
 
 SCORING_PROMPT = """Tu es un expert en analyse de plaintes pour les forces de l'ordre françaises.
 Analyse la plainte suivante et retourne UNIQUEMENT un objet JSON valide avec ces champs :
@@ -36,20 +46,31 @@ class LLMScorer:
     def __init__(self):
         self.client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
 
-    def score(self, text: str) -> LLMFeatures:
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=2, max=10),
+        retry=retry_if_exception_type(
+            (anthropic.APIError, anthropic.APIConnectionError, anthropic.RateLimitError)
+        ),
+        before_sleep=before_sleep_log(logger, logging.WARNING),
+    )
+    def _call_claude(self, text: str) -> str:
         message = self.client.messages.create(
             model="claude-haiku-4-5-20251001",
             max_tokens=512,
-            messages=[
-                {
-                    "role": "user",
-                    "content": SCORING_PROMPT.format(text=text),
-                }
-            ],
+            temperature=0,
+            messages=[{"role": "user", "content": SCORING_PROMPT.format(text=text)}],
         )
-        raw = message.content[0].text.strip()
-        data = json.loads(raw)
-        return LLMFeatures(**data)
+        return message.content[0].text.strip()
+
+    def score(self, text: str) -> LLMFeatures:
+        raw = self._call_claude(text)
+        try:
+            data = json.loads(raw)
+            return LLMFeatures(**data)
+        except (json.JSONDecodeError, TypeError, ValueError, Exception) as exc:
+            logger.warning("llm_json_parse_failed", error=str(exc), raw=raw[:200])
+            return self.score_fallback(text)
 
     def score_fallback(self, text: str) -> LLMFeatures:
         """Heuristic fallback when LLM is unavailable."""

@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, UserCheck, RefreshCw, Tag, GitMerge } from 'lucide-react'
-import { fetchComplaint, overridePriority, updateStatus, rescoreComplaint, fetchSimilar, Complaint, SimilarComplaint } from '../api'
+import { ArrowLeft, UserCheck, RefreshCw, Tag, GitMerge, Paperclip, FileText, Image, ChevronDown, ChevronUp } from 'lucide-react'
+import { fetchComplaint, overridePriority, updateStatus, rescoreComplaint, fetchSimilar, uploadAttachment, fetchAttachments, Complaint, SimilarComplaint, Attachment } from '../api'
 import PriorityBadge from '../components/PriorityBadge'
 import ScoreGauge from '../components/ScoreGauge'
 
@@ -34,6 +34,10 @@ export default function ComplaintDetail() {
   const [showOverride, setShowOverride] = useState(false)
   const [saving, setSaving] = useState(false)
   const [similar, setSimilar] = useState<SimilarComplaint[]>([])
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [uploading, setUploading] = useState(false)
+  const [expandedOcr, setExpandedOcr] = useState<number | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const load = async () => {
     if (!id) return
@@ -50,6 +54,24 @@ export default function ComplaintDetail() {
   useEffect(() => {
     if (id) fetchSimilar(Number(id)).then(setSimilar).catch(() => {})
   }, [id])
+
+  useEffect(() => {
+    if (id) fetchAttachments(Number(id)).then(setAttachments).catch(() => {})
+  }, [id])
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file || !complaint) return
+    setUploading(true)
+    try {
+      const att = await uploadAttachment(complaint.id, file)
+      setAttachments(prev => [...prev, att])
+    } catch (err: any) {
+      alert(err?.response?.data?.detail ?? 'Erreur lors de l\'upload.')
+    }
+    setUploading(false)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
 
   const handleOverride = async () => {
     if (!complaint || !overrideForm.note.trim()) return
@@ -261,6 +283,80 @@ export default function ComplaintDetail() {
           </div>
         </div>
       )}
+
+      {/* Attachments */}
+      <div className="bg-white rounded-xl border border-slate-200 p-5">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+            <Paperclip size={14} />
+            Pièces jointes ({attachments.length})
+          </h2>
+          <div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              className="hidden"
+              onChange={handleUpload}
+            />
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+              className="flex items-center gap-1.5 text-xs border border-slate-200 rounded-lg px-3 py-1.5 hover:bg-slate-50 disabled:opacity-50 transition-colors"
+            >
+              <Paperclip size={11} />
+              {uploading ? 'Upload en cours...' : 'Ajouter un fichier'}
+            </button>
+          </div>
+        </div>
+
+        {attachments.length === 0 ? (
+          <p className="text-xs text-slate-400 py-4 text-center">
+            Aucune pièce jointe. Accepté : JPEG, PNG, WEBP, PDF (max 20 Mo).
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {attachments.map(att => (
+              <div key={att.id} className="border border-slate-100 rounded-lg overflow-hidden">
+                <div className="flex items-center gap-3 p-3">
+                  {att.file_type.startsWith('image/') ? (
+                    <Image size={14} className="text-blue-500 flex-shrink-0" />
+                  ) : (
+                    <FileText size={14} className="text-red-500 flex-shrink-0" />
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-medium text-slate-700 truncate">{att.filename}</p>
+                    <p className="text-xs text-slate-400">
+                      {(att.file_size / 1024).toFixed(0)} Ko ·{' '}
+                      {att.has_ocr ? (
+                        <span className="text-green-600">OCR extrait ({att.ocr_text?.length} car.)</span>
+                      ) : (
+                        <span className="text-amber-500">OCR en cours...</span>
+                      )}
+                    </p>
+                  </div>
+                  {att.has_ocr && (
+                    <button
+                      onClick={() => setExpandedOcr(expandedOcr === att.id ? null : att.id)}
+                      className="flex items-center gap-1 text-xs text-slate-500 hover:text-slate-700"
+                    >
+                      {expandedOcr === att.id ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                      Texte
+                    </button>
+                  )}
+                </div>
+                {expandedOcr === att.id && att.ocr_text && (
+                  <div className="px-3 pb-3 border-t border-slate-100">
+                    <p className="text-xs text-slate-600 bg-slate-50 rounded p-2 mt-2 whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto font-mono">
+                      {att.ocr_text}
+                    </p>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Full text */}
       <div className="bg-white rounded-xl border border-slate-200 p-5">

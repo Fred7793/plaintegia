@@ -64,7 +64,7 @@ export interface SimilarComplaint {
   final_score: number
 }
 
-export const fetchComplaints = (params?: Record<string, string>) =>
+export const fetchComplaints = (params?: Record<string, string | number>) =>
   api.get<Complaint[]>('/complaints/', { params }).then(r => r.data)
 
 export const fetchComplaint = (id: number) =>
@@ -105,3 +105,47 @@ export const fetchAuditLog = (complaintId?: number) =>
 
 export const runBiasAudit = () =>
   api.post('/training/bias-audit').then(r => r.data)
+
+export interface ClusterGroup {
+  id: number
+  size: number
+  avg_score: number
+  dominant_priority: string | null
+  dominant_category: string | null
+  top_keywords: string[]
+  complaint_ids: number[]
+}
+
+export interface ClusterResult {
+  n_clusters: number
+  silhouette: number
+  n_complaints: number
+  clusters: ClusterGroup[]
+  error?: string
+}
+
+export const fetchClusters = () =>
+  api.get<ClusterResult>('/clusters/').then(r => r.data)
+
+export interface Attachment {
+  id: number
+  filename: string
+  file_type: string
+  file_size: number
+  ocr_text: string | null
+  uploaded_at: string
+  has_ocr: boolean
+}
+
+export const uploadAttachment = (complaintId: number, file: File) => {
+  const form = new FormData()
+  form.append('file', file)
+  return api.post<Attachment & { message: string }>(
+    `/complaints/${complaintId}/attachments`,
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } }
+  ).then(r => r.data)
+}
+
+export const fetchAttachments = (complaintId: number) =>
+  api.get<Attachment[]>(`/complaints/${complaintId}/attachments`).then(r => r.data)

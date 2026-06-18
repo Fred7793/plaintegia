@@ -17,10 +17,21 @@ services:
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   backend:
     build: ./backend
     ports:
       - "8000:8000"
+      - "9090:9090"  # Prometheus metrics
     volumes:
       - ./backend:/app
       - ./ml/models:/ml/models
@@ -29,10 +40,51 @@ services:
       - DATABASE_URL=postgresql://plaintegia:${POSTGRES_PASSWORD:-plaintegia_dev}@postgres:5432/plaintegia
       - ML_MODEL_PATH=/ml/models/xgb_scorer.joblib
       - SECRET_KEY=${SECRET_KEY:-changeme_in_production_use_openssl_rand}
-      - ENVIRONMENT=development
+      - REDIS_URL=redis://redis:6379
+      - SENTRY_DSN=${SENTRY_DSN:-}
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - ENVIRONMENT=production
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build: ./backend
+    command: python -m arq app.workers.worker.WorkerSettings
+    volumes:
+      - ./backend:/app
+      - ./ml/models:/ml/models
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - DATABASE_URL=postgresql://plaintegia:${POSTGRES_PASSWORD:-plaintegia_dev}@postgres:5432/plaintegia
+      - ML_MODEL_PATH=/ml/models/xgb_scorer.joblib
+      - SECRET_KEY=${SECRET_KEY:-changeme_in_production_use_openssl_rand}
+      - REDIS_URL=redis://redis:6379
+      - SENTRY_DSN=${SENTRY_DSN:-}
+      - ENVIRONMENT=production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mlflow:
+    image: python:3.11-slim
+    command: >
+      bash -c "pip install mlflow psycopg2-binary -q &&
+               mlflow server
+               --host 0.0.0.0
+               --port 5000
+               --backend-store-uri sqlite:////mlflow/mlruns.db
+               --default-artifact-root /mlflow/artifacts"
+    ports:
+      - "5001:5000"
+    volumes:
+      - mlflow_data:/mlflow
     restart: unless-stopped
 
   frontend:
@@ -47,3 +99,4 @@ services:
 
 volumes:
   postgres_data:
+  mlflow_data:

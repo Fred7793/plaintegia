@@ -1,14 +1,17 @@
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from sqlalchemy.orm import Session
-from app.db.database import get_db, UserDB
+from app.db.database import get_db, SessionLocal, UserDB
 from app.db import crud
 from app.models.complaint import ComplaintCreate, PriorityOverride
 from app.services.hybrid_scorer import score_complaint
 from app.services.anonymizer import anonymize
 from app.services.similarity import find_similar
 from app.core.deps import get_optional_user, require_officier
+from app.config import settings
+from app.core.logging import get_logger
 
 router = APIRouter(prefix="/api/complaints", tags=["complaints"])
+logger = get_logger(__name__)
 
 
 def _format(c) -> dict:
@@ -37,37 +40,61 @@ def _format(c) -> dict:
     }
 
 
-def _do_scoring(complaint_id: int, text: str, db: Session):
-    detail = score_complaint(text)
-    crud.update_complaint_score(
-        db=db,
-        complaint_id=complaint_id,
-        final_score=detail.final_score,
-        priority=detail.priority.value,
-        llm_features=detail.llm_features.model_dump() if detail.llm_features else {},
-        ml_score=detail.ml_score,
-        category=detail.llm_features.category if detail.llm_features else "autre",
-        summary=detail.llm_features.summary if detail.llm_features else "",
-        shap_explanation=detail.shap_explanation,
-    )
-    from app.services.ws_manager import manager
-    import asyncio
-    priority = detail.priority.value
-    if priority in ("P1_CRITIQUE", "P2_URGENT"):
-        try:
-            loop = asyncio.get_event_loop()
-            loop.run_until_complete(manager.broadcast({
+def _do_scoring_sync(complaint_id: int, text: str) -> None:
+    """Runs in a BackgroundTask thread — creates its own DB session."""
+    db = SessionLocal()
+    try:
+        detail = score_complaint(text)
+        crud.update_complaint_score(
+            db=db,
+            complaint_id=complaint_id,
+            final_score=detail.final_score,
+            priority=detail.priority.value,
+            llm_features=detail.llm_features.model_dump() if detail.llm_features else {},
+            ml_score=detail.ml_score,
+            category=detail.llm_features.category if detail.llm_features else "autre",
+            summary=detail.llm_features.summary if detail.llm_features else "",
+            shap_explanation=detail.shap_explanation,
+        )
+        logger.info("scoring_done", complaint_id=complaint_id,
+                    priority=detail.priority.value, score=detail.final_score)
+        if detail.priority.value in ("P1_CRITIQUE", "P2_URGENT"):
+            from app.services.ws_manager import manager
+            from app.core.event_loop import run_coroutine_from_thread
+            run_coroutine_from_thread(manager.broadcast({
                 "type": "new_complaint",
                 "id": complaint_id,
-                "priority": priority,
+                "priority": detail.priority.value,
                 "score": detail.final_score,
             }))
-        except Exception:
-            pass
+    except Exception as exc:
+        logger.exception("scoring_failed", complaint_id=complaint_id, error=str(exc))
+    finally:
+        db.close()
+
+
+async def _enqueue_or_background(complaint_id: int, text: str, background_tasks: BackgroundTasks) -> str:
+    """Use ARQ if Redis is configured, otherwise fall back to BackgroundTasks."""
+    if settings.redis_url:
+        pool = None
+        try:
+            from arq import create_pool
+            from arq.connections import RedisSettings
+            pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+            await pool.enqueue_job("score_complaint_task", complaint_id, text)
+            logger.info("job_enqueued", complaint_id=complaint_id)
+            return "queued"
+        except Exception as exc:
+            logger.warning("arq_fallback", error=str(exc))
+        finally:
+            if pool is not None:
+                await pool.aclose()
+    background_tasks.add_task(_do_scoring_sync, complaint_id, text)
+    return "background"
 
 
 @router.post("/", response_model=dict, status_code=201)
-def submit_complaint(
+async def submit_complaint(
     payload: ComplaintCreate,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
@@ -78,8 +105,9 @@ def submit_complaint(
     crud.set_anonymized_text(db, complaint.id, text_anon)
     crud.add_audit(db, action="submit", complaint_id=complaint.id, user=current_user,
                    details={"channel": payload.channel})
-    background_tasks.add_task(_do_scoring, complaint.id, payload.text, db)
-    return {"id": complaint.id, "message": "Plainte reçue, analyse en cours."}
+    mode = await _enqueue_or_background(complaint.id, payload.text, background_tasks)
+    logger.info("complaint_submitted", complaint_id=complaint.id, mode=mode)
+    return {"id": complaint.id, "message": "Plainte reçue, analyse en cours.", "mode": mode}
 
 
 @router.get("/", response_model=list[dict])
@@ -87,13 +115,11 @@ def list_complaints(
     priority: str = None,
     status: str = None,
     skip: int = 0,
-    limit: int = 50,
+    limit: int = 20,
     db: Session = Depends(get_db),
     current_user: UserDB = Depends(require_officier),
 ):
     complaints = crud.list_complaints(db, priority=priority, status=status, skip=skip, limit=limit)
-    for c in complaints:
-        crud.add_audit(db, action="view", complaint_id=c.id, user=current_user)
     return [_format(c) for c in complaints]
 
 
@@ -153,7 +179,7 @@ def rescore(
     c = crud.get_complaint(db, complaint_id)
     if not c:
         raise HTTPException(status_code=404, detail="Plainte introuvable")
-    _do_scoring(complaint_id, c.text, db)
+    _do_scoring_sync(complaint_id, c.text)
     crud.add_audit(db, action="rescore", complaint_id=complaint_id, user=current_user)
     return {"id": complaint_id, "message": "Re-scoring effectué"}
 

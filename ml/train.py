@@ -2,11 +2,19 @@
 import json
 import os
 import sys
+import glob
+import shutil
 import numpy as np
 import joblib
+from datetime import datetime
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import mean_absolute_error, r2_score
 from xgboost import XGBRegressor
+
+MLFLOW_TRACKING_URI = os.environ.get(
+    "MLFLOW_TRACKING_URI",
+    f"file://{os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ml', 'mlruns')}",
+)
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_PATH = os.environ.get("DATA_PATH", os.path.join(PROJECT_ROOT, "data", "synthetic", "complaints.json"))
@@ -78,30 +86,42 @@ def load_feedback_from_db():
 
 
 def train():
+    try:
+        import mlflow
+        import mlflow.sklearn
+        mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+        mlflow.set_experiment("plaintegia-scorer")
+        use_mlflow = True
+    except ImportError:
+        use_mlflow = False
+
     print("Loading synthetic data...")
     X, y = load_synthetic()
-    print(f"  Synthetic: {len(X)} samples")
+    n_synthetic = len(X)
+    print(f"  Synthetic: {n_synthetic} samples")
 
     print("Loading officer feedback...")
     X_fb, y_fb = load_feedback_from_db()
+    n_feedback = len(X_fb)
 
-    if len(X_fb) > 0:
-        # Oversample feedback 3× to give it more weight than synthetic
+    if n_feedback > 0:
         X = np.vstack([X, np.tile(X_fb, (3, 1))])
         y = np.concatenate([y, np.tile(y_fb, 3)])
         print(f"  Combined dataset: {len(X)} samples (feedback oversampled 3×)")
 
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
 
-    model = XGBRegressor(
-        n_estimators=300,
-        max_depth=5,
-        learning_rate=0.04,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        random_state=42,
-        n_jobs=-1,
-    )
+    params = {
+        "n_estimators": 300,
+        "max_depth": 5,
+        "learning_rate": 0.04,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "random_state": 42,
+        "n_jobs": -1,
+    }
+
+    model = XGBRegressor(**params)
 
     print("\nTraining XGBoost model...")
     model.fit(X_train, y_train, eval_set=[(X_test, y_test)], verbose=False)
@@ -120,9 +140,49 @@ def train():
         print(f"  {feat:30s}: {imp:.4f}")
 
     os.makedirs(MODEL_DIR, exist_ok=True)
-    joblib.dump(model, MODEL_PATH)
-    print(f"\nModel saved -> {MODEL_PATH}")
-    return {"mae": round(mae, 3), "r2": round(r2, 4), "n_samples": len(X)}
+
+    # Versioned save
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    versioned_path = os.path.join(MODEL_DIR, f"xgb_scorer_{timestamp}.joblib")
+    joblib.dump(model, versioned_path)
+    shutil.copy2(versioned_path, MODEL_PATH)
+    print(f"\nModel saved -> {versioned_path}")
+    print(f"Latest      -> {MODEL_PATH}")
+
+    # Keep only last 5 versioned files
+    versioned = sorted(glob.glob(os.path.join(MODEL_DIR, "xgb_scorer_2*.joblib")))
+    for old in versioned[:-5]:
+        os.remove(old)
+        print(f"Pruned old model: {os.path.basename(old)}")
+
+    result = {
+        "mae": round(mae, 3),
+        "r2": round(r2, 4),
+        "n_samples": len(X),
+        "model_version": timestamp,
+    }
+
+    # ── MLflow logging ─────────────────────────────────────────────────────────
+    if use_mlflow:
+        try:
+            with mlflow.start_run() as run:
+                mlflow.log_params({
+                    **params,
+                    "n_synthetic": n_synthetic,
+                    "n_feedback": n_feedback,
+                    "feedback_oversample": 3,
+                    "features": FEATURES,
+                })
+                mlflow.log_metrics({"mae": mae, "r2": r2, "n_samples": len(X)})
+                for feat, imp in importance.items():
+                    mlflow.log_metric(f"importance_{feat}", float(imp))
+                mlflow.log_artifact(versioned_path)
+                result["mlflow_run_id"] = run.info.run_id
+                print(f"MLflow run: {run.info.run_id}")
+        except Exception as e:
+            print(f"MLflow logging skipped: {e}")
+
+    return result
 
 
 if __name__ == "__main__":

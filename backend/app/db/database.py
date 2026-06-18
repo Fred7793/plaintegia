@@ -93,6 +93,20 @@ class TrainingFeedbackDB(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class AttachmentDB(Base):
+    __tablename__ = "attachments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    complaint_id = Column(Integer, ForeignKey("complaints.id"), nullable=False, index=True)
+    filename = Column(String(255), nullable=False)
+    file_type = Column(String(100))        # MIME type
+    file_size = Column(Integer)            # bytes
+    storage_path = Column(String(500))     # path on disk
+    ocr_text = Column(Text)               # extracted text (may be empty)
+    uploaded_at = Column(DateTime, default=datetime.utcnow)
+    uploaded_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+
 def get_db():
     db = SessionLocal()
     try:

@@ -1,6 +1,6 @@
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
-from app.db.database import ComplaintDB, AuditLogDB, TrainingFeedbackDB, UserDB
+from app.db.database import ComplaintDB, AuditLogDB, TrainingFeedbackDB, UserDB, AttachmentDB
 from app.models.complaint import ComplaintCreate, PriorityOverride
 from typing import Optional
 
@@ -61,6 +61,8 @@ def update_complaint_score(
     shap_explanation: Optional[dict] = None,
 ) -> ComplaintDB:
     c = get_complaint(db, complaint_id)
+    if c is None:
+        return None
     c.final_score = final_score
     c.priority = priority
     c.llm_features = llm_features
@@ -155,3 +157,41 @@ def save_feedback(
 
 def list_feedback(db: Session, limit: int = 1000) -> list[TrainingFeedbackDB]:
     return db.query(TrainingFeedbackDB).order_by(desc(TrainingFeedbackDB.created_at)).limit(limit).all()
+
+
+# ── Attachments ───────────────────────────────────────────────────────────────
+
+def add_attachment(
+    db: Session,
+    complaint_id: int,
+    filename: str,
+    file_type: str,
+    file_size: int,
+    storage_path: str,
+    ocr_text: str = "",
+    user_id: int = None,
+) -> AttachmentDB:
+    att = AttachmentDB(
+        complaint_id=complaint_id,
+        filename=filename,
+        file_type=file_type,
+        file_size=file_size,
+        storage_path=storage_path,
+        ocr_text=ocr_text,
+        uploaded_by_id=user_id,
+    )
+    db.add(att)
+    db.commit()
+    db.refresh(att)
+    return att
+
+
+def list_attachments(db: Session, complaint_id: int) -> list[AttachmentDB]:
+    return db.query(AttachmentDB).filter(AttachmentDB.complaint_id == complaint_id).all()
+
+
+def get_ocr_supplement(db: Session, complaint_id: int) -> str:
+    """Concatenate all OCR texts for a complaint."""
+    atts = list_attachments(db, complaint_id)
+    parts = [a.ocr_text for a in atts if a.ocr_text and a.ocr_text.strip()]
+    return "\n\n".join(parts)
